@@ -1,0 +1,65 @@
+{
+  "entities": {
+    "Workbook": {
+      "title": "Spreadsheet Workbook",
+      "description": "A multi-sheet spreadsheet workbook containing cell values, formulas, formatting styles, column widths, and row heights owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workbook owner",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the spreadsheet workbook",
+          "maxLength": 120
+        },
+        "activeSheetId": {
+          "type": "string",
+          "description": "ID of the currently selected worksheet tab",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "sheetsJson": {
+          "type": "string",
+          "description": "JSON-serialized array of worksheets including sparse cell map, formulas, styles, column widths, and row heights",
+          "maxLength": 500000
+        },
+        "sheetCount": {
+          "type": "integer",
+          "description": "Number of worksheet tabs in the workbook (1 to 20)"
+        },
+        "cellCount": {
+          "type": "integer",
+          "description": "Number of non-empty or formatted cells across all sheets (0 to 50000)"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server timestamp when the workbook was first saved"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server timestamp when the workbook was last saved"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "activeSheetId",
+        "sheetsJson",
+        "sheetCount",
+        "cellCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workbooks/{workbookId}": {
+      "schema": "Workbook",
+      "description": "User-owned spreadsheet workbooks filtered by ownerId"
+    }
+  }
+}
