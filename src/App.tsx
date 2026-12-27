@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
@@ -30,6 +30,7 @@ import {
   Grid3X3,
   Italic,
   LogIn,
+  MoreHorizontal,
   PaintBucket,
   Paintbrush,
   Plus,
@@ -205,7 +206,13 @@ export const App: React.FC = () => {
 
   // Workbook State
   const [workbookTitle, setWorkbookTitle] = useState<string>(initialTemplate.title);
-  const [sheets, setSheets] = useState<Worksheet[]>(() => cloneSheets(initialTemplate.sheets));
+  const [sheets, setSheets] = useState<Worksheet[]>(() => {
+    const cloned = cloneSheets(initialTemplate.sheets);
+    if (typeof window !== 'undefined' && window.innerWidth <= 720 && cloned[0]) {
+      cloned[0].chart = null;
+    }
+    return cloned;
+  });
   const [activeSheetId, setActiveSheetId] = useState<string>(initialTemplate.sheets[0].id);
 
   // Undo / Redo Stacks
@@ -253,6 +260,58 @@ export const App: React.FC = () => {
   const formulaInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const colorMenuRef = useRef<HTMLDivElement | null>(null);
+  const autoSumMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const clampFloatingElement = useCallback(
+    (el: HTMLElement | null, anchorX: number, anchorY: number, flipAbove = true) => {
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const margin = 10;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      let left = anchorX;
+      if (left + rect.width > vw - margin) {
+        const flippedLeft = anchorX - rect.width;
+        left = flippedLeft >= margin ? flippedLeft : Math.max(margin, vw - rect.width - margin);
+      }
+      if (left < margin) left = margin;
+
+      let top = anchorY;
+      if (top + rect.height > vh - margin) {
+        if (flipAbove && anchorY - rect.height >= margin) {
+          top = anchorY - rect.height;
+        } else {
+          top = Math.max(margin, vh - rect.height - margin);
+        }
+      }
+      if (top < margin) top = margin;
+
+      el.style.left = `${Math.round(left)}px`;
+      el.style.top = `${Math.round(top)}px`;
+    },
+    []
+  );
+
+  useLayoutEffect(() => {
+    if (contextMenu) {
+      clampFloatingElement(contextMenuRef.current, contextMenu.x, contextMenu.y, true);
+    }
+  }, [contextMenu, clampFloatingElement]);
+
+  useLayoutEffect(() => {
+    if (openColorMenu) {
+      clampFloatingElement(colorMenuRef.current, openColorMenu.x, openColorMenu.y, false);
+    }
+  }, [openColorMenu, clampFloatingElement]);
+
+  useLayoutEffect(() => {
+    if (openAutoSumMenu) {
+      clampFloatingElement(autoSumMenuRef.current, openAutoSumMenu.x, openAutoSumMenu.y, false);
+    }
+  }, [openAutoSumMenu, clampFloatingElement]);
 
   const embeddedFrame = useMemo(() => isEmbeddedPreviewFrame(), []);
 
@@ -1601,8 +1660,14 @@ export const App: React.FC = () => {
     setRenamingTabId(null);
   };
 
-  // Insert Chart on current selection
+  // Toggle or Insert Chart on current selection
   const handleInsertChart = () => {
+    if (activeSheet.chart) {
+      mutateActiveSheet((sheet) => {
+        sheet.chart = null;
+      });
+      return;
+    }
     const rangeLabel = formatSelectionLabel(selection);
     const defaultRange = rangeLabel.includes(':') ? rangeLabel : 'A3:E6';
     mutateActiveSheet((sheet) => {
@@ -1642,7 +1707,7 @@ export const App: React.FC = () => {
               aria-label="Workbook Title"
             />
             <span className={`saved-pill ${isDirty ? 'dirty' : ''}`}>
-              {isSaving ? 'Saving…' : isDirty ? 'Unsaved edits' : activeWorkbookId ? 'Saved' : 'Draft'}
+              {isSaving ? 'Saving…' : isDirty ? 'Unsaved' : activeWorkbookId ? 'Saved' : 'Draft'}
             </span>
           </div>
         </div>
@@ -1663,9 +1728,10 @@ export const App: React.FC = () => {
             className="btn"
             onClick={() => fileInputRef.current?.click()}
             title="Import CSV or TSV file into a new sheet"
+            aria-label="Import CSV"
           >
             <Upload size={14} />
-            <span>Import CSV</span>
+            <span className="btn-label-mobile-short">Import CSV</span>
           </button>
 
           <button
@@ -1674,9 +1740,10 @@ export const App: React.FC = () => {
             className="btn"
             onClick={handleExportCsv}
             title="Download active sheet as CSV"
+            aria-label="Export CSV"
           >
             <Download size={14} />
-            <span>Export CSV</span>
+            <span className="btn-label-mobile-short">Export CSV</span>
           </button>
 
           <button
@@ -1684,6 +1751,7 @@ export const App: React.FC = () => {
             type="button"
             className="btn"
             onClick={() => setShowWorkbooksDrawer(true)}
+            title="Workbooks & Templates"
           >
             <FolderOpen size={14} />
             <span>Workbooks</span>
@@ -1695,9 +1763,13 @@ export const App: React.FC = () => {
             className="btn btn-primary"
             disabled={isSaving}
             onClick={handleSaveWorkbook}
+            title="Save Workbook"
           >
             <Save size={14} />
-            <span>{isSaving ? 'Saving…' : 'Save Workbook'}</span>
+            <span>
+              {isSaving ? 'Saving…' : 'Save'}
+              {!isSaving && <span className="btn-label-desktop"> Workbook</span>}
+            </span>
           </button>
 
           {showOpenInBrowserHint && !user && (
@@ -1709,7 +1781,7 @@ export const App: React.FC = () => {
               className="open-browser-link"
             >
               <ExternalLink size={13} />
-              Open in Browser to Sign In
+              <span>Open in Browser</span>
             </a>
           )}
 
@@ -1718,7 +1790,9 @@ export const App: React.FC = () => {
               <span className="user-avatar-fallback">
                 {(user.displayName || user.email || 'U').slice(0, 1).toUpperCase()}
               </span>
-              <span>{user.displayName?.split(' ')[0] || user.email?.split('@')[0]}</span>
+              <span className="btn-label-mobile-short">
+                {user.displayName?.split(' ')[0] || user.email?.split('@')[0]}
+              </span>
             </div>
           ) : (
             <button id="header-signin-btn" type="button" className="btn btn-subtle" onClick={handleSignInClick}>
@@ -2116,32 +2190,65 @@ export const App: React.FC = () => {
           >
             <Grid3X3 size={14} />
           </button>
+
+          <button
+            id="toolbar-cell-actions-btn"
+            type="button"
+            className={`icon-btn ${contextMenu ? 'active' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              setContextMenu((prev) =>
+                prev
+                  ? null
+                  : {
+                      x: rect.left,
+                      y: rect.bottom + 4,
+                      row: activeCell.row,
+                      col: activeCell.col,
+                    }
+              );
+            }}
+            title="Row, Column & Cell Actions"
+            aria-label="Cell Actions Menu"
+          >
+            <MoreHorizontal size={15} />
+          </button>
         </div>
       </nav>
 
       {/* Optional Find & Replace Strip */}
       {showFindBar && (
         <div className="find-strip">
-          <strong>Find &amp; Replace:</strong>
-          <input
-            id="find-query-input"
-            className="find-input"
-            placeholder="Find text or value..."
-            value={findQuery}
-            onChange={(e) => setFindQuery(e.target.value)}
-          />
-          <input
-            id="replace-text-input"
-            className="find-input"
-            placeholder="Replace with..."
-            value={replaceText}
-            onChange={(e) => setReplaceText(e.target.value)}
-          />
-          <button id="replace-all-btn" type="button" className="btn btn-subtle" style={{ height: 27 }} onClick={handleReplaceAll}>
-            Replace All
-          </button>
-          <button id="close-find-btn" type="button" className="icon-btn" onClick={() => setShowFindBar(false)}>
-            <X size={14} />
+          <div className="find-strip-controls">
+            <strong style={{ whiteSpace: 'nowrap' }}>Find &amp; Replace:</strong>
+            <input
+              id="find-query-input"
+              className="find-input"
+              placeholder="Find text or value..."
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+            />
+            <input
+              id="replace-text-input"
+              className="find-input"
+              placeholder="Replace with..."
+              value={replaceText}
+              onChange={(e) => setReplaceText(e.target.value)}
+            />
+            <button id="replace-all-btn" type="button" className="btn btn-subtle" style={{ height: 28 }} onClick={handleReplaceAll}>
+              Replace All
+            </button>
+          </div>
+          <button
+            id="close-find-btn"
+            type="button"
+            className="icon-btn"
+            onClick={() => setShowFindBar(false)}
+            title="Close Find & Replace"
+            aria-label="Close Find and Replace"
+          >
+            <X size={15} />
           </button>
         </div>
       )}
@@ -2627,12 +2734,24 @@ export const App: React.FC = () => {
       {/* Color Swatch Popover */}
       {openColorMenu && (
         <div
+          ref={colorMenuRef}
           className="popover-menu"
-          style={{ left: Math.min(openColorMenu.x, window.innerWidth - 190), top: openColorMenu.y }}
+          style={{ left: openColorMenu.x, top: openColorMenu.y }}
           onClick={(e) => e.stopPropagation()}
         >
-          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 6 }}>
-            {openColorMenu.kind === 'text' ? 'Text Color' : 'Cell Fill Color'}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)' }}>
+              {openColorMenu.kind === 'text' ? 'Text Color' : 'Cell Fill Color'}
+            </span>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{ minWidth: 22, height: 22, padding: 0 }}
+              onClick={() => setOpenColorMenu(null)}
+              aria-label="Close color menu"
+            >
+              <X size={13} />
+            </button>
           </div>
           <div className="swatch-grid">
             {(openColorMenu.kind === 'text' ? TEXT_COLOR_SWATCHES : FILL_COLOR_SWATCHES).map((hex) => (
@@ -2679,6 +2798,7 @@ export const App: React.FC = () => {
       {/* AutoSum Quick Menu */}
       {openAutoSumMenu && (
         <div
+          ref={autoSumMenuRef}
           className="context-menu"
           style={{ left: openAutoSumMenu.x, top: openAutoSumMenu.y }}
           onClick={(e) => e.stopPropagation()}
@@ -2700,13 +2820,41 @@ export const App: React.FC = () => {
       {/* Right-Click Cell Context Menu */}
       {contextMenu && (
         <div
+          ref={contextMenuRef}
+          id="cell-context-menu"
           className="context-menu"
           style={{
-            left: Math.min(contextMenu.x, window.innerWidth - 210),
-            top: Math.min(contextMenu.y, window.innerHeight - 280),
+            left: contextMenu.x,
+            top: contextMenu.y,
           }}
           onClick={(e) => e.stopPropagation()}
+          role="menu"
+          aria-label="Cell Context Menu"
         >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '3px 8px 5px',
+              borderBottom: '1px solid var(--border-subtle)',
+              marginBottom: 3,
+            }}
+          >
+            <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+              Cell {coordToId(contextMenu.row, contextMenu.col)}
+            </span>
+            <button
+              id="context-menu-close-btn"
+              type="button"
+              className="icon-btn"
+              style={{ minWidth: 22, height: 22, padding: 0 }}
+              onClick={() => setContextMenu(null)}
+              aria-label="Close context menu"
+            >
+              <X size={13} />
+            </button>
+          </div>
           <button type="button" className="context-item" onClick={() => { handleCopy(true); setContextMenu(null); }}>
             <span>Cut</span>
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Ctrl+X</span>

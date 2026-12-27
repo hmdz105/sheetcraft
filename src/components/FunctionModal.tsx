@@ -30,14 +30,14 @@ export const FunctionModal: React.FC<FunctionModalProps> = ({ onInsert, onClose 
       <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="fx-modal-title">
         <div className="modal-header">
           <h2 id="fx-modal-title">Insert Spreadsheet Function (fx)</h2>
-          <button id="fx-modal-close-btn" type="button" className="icon-btn" onClick={onClose}>
+          <button id="fx-modal-close-btn" type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
 
         <div className="modal-body">
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-            <div style={{ position: 'relative', flex: 1, minWidth: 200 }}>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+            <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
               <Search size={14} style={{ position: 'absolute', left: 10, top: 9, color: 'var(--text-muted)' }} />
               <input
                 id="fx-search-input"
@@ -54,7 +54,6 @@ export const FunctionModal: React.FC<FunctionModalProps> = ({ onInsert, onClose 
                   border: '1px solid var(--border-subtle)',
                   fontSize: 13,
                 }}
-                autoFocus
               />
             </div>
           </div>
@@ -76,22 +75,18 @@ export const FunctionModal: React.FC<FunctionModalProps> = ({ onInsert, onClose 
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {filtered.map((fn: FormulaDoc) => (
-              <div
-                key={fn.name}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  border: '1px solid var(--border-subtle)',
-                  background: 'hsl(210, 25%, 99%)',
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <code style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: 12.5, color: 'var(--accent-strong)' }}>
+              <div key={fn.name} className="fx-item-card">
+                <div style={{ minWidth: 0, width: '100%' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <code
+                      style={{
+                        fontFamily: 'var(--font-mono)',
+                        fontWeight: 700,
+                        fontSize: 12.5,
+                        color: 'var(--accent-strong)',
+                        wordBreak: 'break-word',
+                      }}
+                    >
                       {fn.syntax}
                     </code>
                     <span style={{ fontSize: 10.5, padding: '1px 6px', borderRadius: 999, background: 'hsl(210, 22%, 94%)', color: 'var(--text-secondary)' }}>
@@ -101,7 +96,7 @@ export const FunctionModal: React.FC<FunctionModalProps> = ({ onInsert, onClose 
                   <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>
                     {fn.description}
                   </div>
-                  <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', marginTop: 3 }}>
+                  <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', marginTop: 3, wordBreak: 'break-all' }}>
                     Example: {fn.example}
                   </div>
                 </div>

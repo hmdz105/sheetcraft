@@ -47,14 +47,14 @@ export const ConditionalModal: React.FC<ConditionalModalProps> = ({
       <div className="modal-card" style={{ width: 'min(500px, 100%)' }} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="modal-header">
           <h2>Conditional Formatting Rules</h2>
-          <button id="cf-close-btn" type="button" className="icon-btn" onClick={onClose}>
+          <button id="cf-close-btn" type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
 
         <div className="modal-body">
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 18 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="cf-form-grid">
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, fontWeight: 600 }}>
                 Apply to Range
                 <input
@@ -81,7 +81,7 @@ export const ConditionalModal: React.FC<ConditionalModalProps> = ({
             </div>
 
             {type !== 'heatmap' && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="cf-form-grid">
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, fontWeight: 600 }}>
                   Value or Text
                   <input
@@ -131,13 +131,14 @@ export const ConditionalModal: React.FC<ConditionalModalProps> = ({
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
+                      gap: 8,
                       padding: '8px 10px',
                       borderRadius: 7,
                       border: '1px solid var(--border-subtle)',
                       fontSize: 12,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0 }}>
                       <span
                         style={{
                           padding: '2px 7px',
@@ -150,7 +151,7 @@ export const ConditionalModal: React.FC<ConditionalModalProps> = ({
                       >
                         {r.range}
                       </span>
-                      <span>
+                      <span style={{ overflowWrap: 'anywhere' }}>
                         {r.type === 'gt' && `Value > ${r.value}`}
                         {r.type === 'lt' && `Value < ${r.value}`}
                         {r.type === 'contains' && `Contains "${r.value}"`}

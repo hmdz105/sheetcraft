@@ -34,7 +34,6 @@ export const QuickChart: React.FC<QuickChartProps> = ({
     const colCount = maxCol - minCol + 1;
     if (rowCount < 1 || colCount < 2) return null;
 
-    // Check if first row looks like column headers
     let firstRowHasText = false;
     for (let c = minCol + 1; c <= maxCol; c++) {
       const comp = computedSheet[coordToId(minRow, c)];
@@ -83,24 +82,26 @@ export const QuickChart: React.FC<QuickChartProps> = ({
   return (
     <aside className="chart-floating-card" aria-label="Sheet Data Chart">
       <div className="chart-card-header">
-        <input
-          id="chart-title-input"
-          className="chart-card-title"
-          value={chart.title}
-          onChange={(e) => onUpdate({ ...chart, title: e.target.value })}
-          aria-label="Chart title"
-        />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <div className="chart-card-title-row">
+          <input
+            id="chart-title-input"
+            className="chart-card-title"
+            value={chart.title}
+            onChange={(e) => onUpdate({ ...chart, title: e.target.value })}
+            aria-label="Chart title"
+          />
+        </div>
+        <div className="chart-card-controls">
           <input
             id="chart-range-input"
             value={chart.range}
             onChange={(e) => onUpdate({ ...chart, range: e.target.value.toUpperCase() })}
             style={{
-              width: 74,
-              height: 25,
+              width: 68,
+              height: 26,
               fontSize: 11,
               fontFamily: 'var(--font-mono)',
-              padding: '0 6px',
+              padding: '0 5px',
               border: '1px solid var(--border-subtle)',
               borderRadius: 5,
             }}
@@ -140,8 +141,9 @@ export const QuickChart: React.FC<QuickChartProps> = ({
             className="icon-btn"
             onClick={onClose}
             title="Close Chart"
+            aria-label="Close Chart"
           >
-            <X size={14} />
+            <X size={15} />
           </button>
         </div>
       </div>
@@ -152,8 +154,8 @@ export const QuickChart: React.FC<QuickChartProps> = ({
             Select a multi-column range (such as <code>A3:E6</code>) with labels in the first column and numbers to the right.
           </div>
         ) : chart.type === 'pie' ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-            <svg viewBox="0 0 160 160" width="150" height="150">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 14 }}>
+            <svg viewBox="0 0 160 160" width="140" height="140">
               {(() => {
                 const totals = parsedData.categories.map((c) =>
                   Math.max(0, c.values.reduce((acc, v) => acc + v, 0))
@@ -192,12 +194,12 @@ export const QuickChart: React.FC<QuickChartProps> = ({
               })()}
               <circle cx="80" cy="80" r="30" fill="#ffffff" />
             </svg>
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ flex: '1 1 150px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
               {parsedData.categories.slice(0, 6).map((cat, idx) => {
                 const sum = cat.values.reduce((a, b) => a + b, 0);
                 return (
-                  <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 11.5 }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
                       <span
                         style={{
                           width: 9,
@@ -207,9 +209,9 @@ export const QuickChart: React.FC<QuickChartProps> = ({
                           flexShrink: 0,
                         }}
                       />
-                      {cat.label}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{cat.label}</span>
                     </span>
-                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 11, flexShrink: 0 }}>
                       {sum.toLocaleString('en-US', { maximumFractionDigits: 1 })}
                     </strong>
                   </div>
@@ -219,8 +221,7 @@ export const QuickChart: React.FC<QuickChartProps> = ({
           </div>
         ) : (
           <div>
-            <svg viewBox="0 0 400 185" width="100%" height="180">
-              {/* Horizontal Guide Lines */}
+            <svg viewBox="0 0 400 185" width="100%" height="165">
               {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
                 const y = 148 - t * 124;
                 const val = maxVal * t;
