@@ -74,6 +74,7 @@ import {
   Worksheet,
 } from './types';
 import {
+  applySmartFillToSheet,
   colIndexToLabel,
   computeSelectionStats,
   computeWorkbookSheets,
@@ -81,8 +82,10 @@ import {
   extractFormulaHighlights,
   formatSelectionLabel,
   FORMULA_CATALOG,
+  generateSmartFillValues,
   normalizeRange,
   parseRangeString,
+  previewSmartFillForSelection,
   shiftFormulaReferences,
 } from './engine/formula';
 import { createBlankSheet, getStarterTemplates, WorkbookTemplate } from './data/templates';
@@ -1100,186 +1103,43 @@ export const App: React.FC = () => {
     [importDelimitedTextAsSheet, showToast]
   );
 
-  // Smart Fill Series / Increment across dragged column or row selection
+  const fillMenuPreview = useMemo(
+    () => previewSmartFillForSelection(activeSheet, computedSheet, selection),
+    [activeSheet, computedSheet, selection]
+  );
+
+  // Smart Fill: detects pattern in selected start cells and fills ONLY empty cells after them
   const handleFillSelection = useCallback(() => {
     if (isEditing) {
       commitEdit();
     }
     const { minRow, maxRow, minCol, maxCol } = normalizeRange(selection);
     if (minRow === maxRow && minCol === maxCol) {
-      showToast('Drag from the first cell to the last cell, then choose Fill.', true);
+      showToast('Select your starting cell(s) together with the empty cells after them, then choose Fill.', true);
       return;
     }
 
-    const readNumericCell = (sheet: Worksheet, id: string): number | null => {
-      const raw = sheet.cells[id]?.raw?.trim() ?? '';
-      if (raw !== '' && !raw.startsWith('=')) {
-        const cleaned = raw.replace(/[$,\s]/g, '');
-        if (/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(cleaned)) {
-          return Number(cleaned);
-        }
-      }
-      const comp = computedSheet[id];
-      if (comp && comp.isNumeric && typeof comp.value === 'number' && !Number.isNaN(comp.value)) {
-        return comp.value;
-      }
-      return null;
-    };
+    // Pre-evaluate outcome on current activeSheet before mutating undo history
+    const probeClone = JSON.parse(JSON.stringify(activeSheet)) as Worksheet;
+    const probeResult = applySmartFillToSheet(probeClone, computedSheet, selection);
 
-    let filledAny = false;
+    if (probeResult.filledCount === 0) {
+      if (probeResult.hadNoEmptyAfter) {
+        showToast('No empty cells after the selected start cells — extend selection over empty cells to Fill.', true);
+      } else {
+        showToast('Enter starting value(s) in the first cell(s) of your selection, followed by empty cells.', true);
+      }
+      return;
+    }
 
     mutateActiveSheet((sheet) => {
-      if (maxRow > minRow) {
-        // Fill downward per column in the selected range
-        for (let c = minCol; c <= maxCol; c++) {
-          const firstId = coordToId(minRow, c);
-          const firstCell = sheet.cells[firstId];
-          const firstRaw = firstCell?.raw ?? '';
-          const trimmedFirst = firstRaw.trim();
-          if (trimmedFirst === '') continue;
-
-          const baseStyle = firstCell?.style ? { ...firstCell.style } : undefined;
-          const startNum = readNumericCell(sheet, firstId);
-
-          if (trimmedFirst.startsWith('=')) {
-            for (let r = minRow + 1; r <= maxRow; r++) {
-              sheet.cells[coordToId(r, c)] = {
-                raw: shiftFormulaReferences(firstRaw, r - minRow, 0),
-                style: baseStyle ? { ...baseStyle } : undefined,
-              };
-            }
-            filledAny = true;
-          } else if (startNum !== null) {
-            let step = 1;
-            if (maxRow - minRow >= 2) {
-              const secondId = coordToId(minRow + 1, c);
-              const secondRaw = sheet.cells[secondId]?.raw?.trim() ?? '';
-              const secondNum = secondRaw !== '' ? readNumericCell(sheet, secondId) : null;
-              let restEmpty = true;
-              for (let r = minRow + 2; r <= maxRow; r++) {
-                if ((sheet.cells[coordToId(r, c)]?.raw?.trim() ?? '') !== '') {
-                  restEmpty = false;
-                  break;
-                }
-              }
-              if (secondNum !== null && restEmpty) {
-                step = secondNum - startNum;
-              }
-            }
-            for (let r = minRow + 1; r <= maxRow; r++) {
-              const nextVal = Number((startNum + step * (r - minRow)).toFixed(10));
-              sheet.cells[coordToId(r, c)] = {
-                raw: String(nextVal),
-                style: baseStyle ? { ...baseStyle } : undefined,
-              };
-            }
-            filledAny = true;
-          } else {
-            const trailingMatch = /^(.*?)(\d+)$/.exec(trimmedFirst);
-            if (trailingMatch) {
-              const prefix = trailingMatch[1];
-              const digits = trailingMatch[2];
-              const baseInt = parseInt(digits, 10);
-              const padLen = digits.startsWith('0') ? digits.length : 0;
-              for (let r = minRow + 1; r <= maxRow; r++) {
-                const nextInt = baseInt + (r - minRow);
-                const formattedInt = padLen > 0 ? String(nextInt).padStart(padLen, '0') : String(nextInt);
-                sheet.cells[coordToId(r, c)] = {
-                  raw: `${prefix}${formattedInt}`,
-                  style: baseStyle ? { ...baseStyle } : undefined,
-                };
-              }
-              filledAny = true;
-            } else {
-              for (let r = minRow + 1; r <= maxRow; r++) {
-                sheet.cells[coordToId(r, c)] = {
-                  raw: firstRaw,
-                  style: baseStyle ? { ...baseStyle } : undefined,
-                };
-              }
-              filledAny = true;
-            }
-          }
-        }
-      } else if (maxCol > minCol) {
-        // Single-row horizontal fill across selected columns
-        const firstId = coordToId(minRow, minCol);
-        const firstCell = sheet.cells[firstId];
-        const firstRaw = firstCell?.raw ?? '';
-        const trimmedFirst = firstRaw.trim();
-        if (trimmedFirst !== '') {
-          const baseStyle = firstCell?.style ? { ...firstCell.style } : undefined;
-          const startNum = readNumericCell(sheet, firstId);
-
-          if (trimmedFirst.startsWith('=')) {
-            for (let c = minCol + 1; c <= maxCol; c++) {
-              sheet.cells[coordToId(minRow, c)] = {
-                raw: shiftFormulaReferences(firstRaw, 0, c - minCol),
-                style: baseStyle ? { ...baseStyle } : undefined,
-              };
-            }
-            filledAny = true;
-          } else if (startNum !== null) {
-            let step = 1;
-            if (maxCol - minCol >= 2) {
-              const secondId = coordToId(minRow, minCol + 1);
-              const secondRaw = sheet.cells[secondId]?.raw?.trim() ?? '';
-              const secondNum = secondRaw !== '' ? readNumericCell(sheet, secondId) : null;
-              let restEmpty = true;
-              for (let c = minCol + 2; c <= maxCol; c++) {
-                if ((sheet.cells[coordToId(minRow, c)]?.raw?.trim() ?? '') !== '') {
-                  restEmpty = false;
-                  break;
-                }
-              }
-              if (secondNum !== null && restEmpty) {
-                step = secondNum - startNum;
-              }
-            }
-            for (let c = minCol + 1; c <= maxCol; c++) {
-              const nextVal = Number((startNum + step * (c - minCol)).toFixed(10));
-              sheet.cells[coordToId(minRow, c)] = {
-                raw: String(nextVal),
-                style: baseStyle ? { ...baseStyle } : undefined,
-              };
-            }
-            filledAny = true;
-          } else {
-            const trailingMatch = /^(.*?)(\d+)$/.exec(trimmedFirst);
-            if (trailingMatch) {
-              const prefix = trailingMatch[1];
-              const digits = trailingMatch[2];
-              const baseInt = parseInt(digits, 10);
-              const padLen = digits.startsWith('0') ? digits.length : 0;
-              for (let c = minCol + 1; c <= maxCol; c++) {
-                const nextInt = baseInt + (c - minCol);
-                const formattedInt = padLen > 0 ? String(nextInt).padStart(padLen, '0') : String(nextInt);
-                sheet.cells[coordToId(minRow, c)] = {
-                  raw: `${prefix}${formattedInt}`,
-                  style: baseStyle ? { ...baseStyle } : undefined,
-                };
-              }
-              filledAny = true;
-            } else {
-              for (let c = minCol + 1; c <= maxCol; c++) {
-                sheet.cells[coordToId(minRow, c)] = {
-                  raw: firstRaw,
-                  style: baseStyle ? { ...baseStyle } : undefined,
-                };
-              }
-              filledAny = true;
-            }
-          }
-        }
-      }
+      applySmartFillToSheet(sheet, computedSheet, selection);
     });
 
-    if (filledAny) {
-      showToast(`Filled series across ${formatSelectionLabel(selection)}`);
-    } else {
-      showToast('Enter a starting number or value in the first selected cell first.', true);
-    }
-  }, [isEditing, commitEdit, selection, computedSheet, mutateActiveSheet, showToast]);
+    showToast(
+      `Filled ${probeResult.filledCount} empty ${probeResult.filledCount === 1 ? 'cell' : 'cells'} (${formatSelectionLabel(selection)})`
+    );
+  }, [isEditing, commitEdit, selection, activeSheet, computedSheet, mutateActiveSheet, showToast]);
 
   // Firebase Auth & Firestore Save Workbook Handler (Deferred Sign-In on Save)
   const handleSignInClick = useCallback(async () => {
@@ -1467,51 +1327,52 @@ export const App: React.FC = () => {
         mutateActiveSheet((sheet) => {
           // Vertical fill downward
           if (dst.maxRow > src.maxRow) {
-            const srcHeight = src.maxRow - src.minRow + 1;
+            const totalHeight = dst.maxRow - src.minRow + 1;
             for (let c = src.minCol; c <= src.maxCol; c++) {
-              // Check linear numeric step if 2+ numeric cells selected
-              let linearStep: number | null = null;
-              if (srcHeight >= 2) {
-                const v0 = Number(sheet.cells[coordToId(src.minRow, c)]?.raw);
-                const v1 = Number(sheet.cells[coordToId(src.minRow + 1, c)]?.raw);
-                if (!Number.isNaN(v0) && !Number.isNaN(v1)) {
-                  linearStep = v1 - v0;
-                }
+              const seeds: CellData[] = [];
+              const compSeeds = [];
+              let hasAny = false;
+              for (let r = src.minRow; r <= src.maxRow; r++) {
+                const id = coordToId(r, c);
+                const cell = sheet.cells[id] || { raw: '' };
+                if (cell.raw.trim() !== '') hasAny = true;
+                seeds.push(cell);
+                compSeeds.push(computedSheet[id]);
               }
+              if (!hasAny) continue;
+              const generated = generateSmartFillValues(seeds, compSeeds, totalHeight, 'vertical');
               for (let r = src.maxRow + 1; r <= dst.maxRow; r++) {
-                const offset = (r - src.minRow) % srcHeight;
-                const templateRow = src.minRow + offset;
-                const srcCell = sheet.cells[coordToId(templateRow, c)];
-                if (!srcCell) continue;
-                let nextRaw = srcCell.raw;
-                if (nextRaw.startsWith('=')) {
-                  nextRaw = shiftFormulaReferences(nextRaw, r - templateRow, 0);
-                } else if (linearStep !== null) {
-                  const baseVal = Number(sheet.cells[coordToId(src.minRow, c)]?.raw);
-                  nextRaw = String(baseVal + linearStep * (r - src.minRow));
-                }
+                const gen = generated[r - src.minRow];
+                if (!gen) continue;
                 sheet.cells[coordToId(r, c)] = {
-                  raw: nextRaw,
-                  style: srcCell.style ? { ...srcCell.style } : undefined,
+                  raw: gen.raw,
+                  style: gen.style ? { ...gen.style } : undefined,
                 };
               }
             }
           }
           // Horizontal fill rightward
           if (dst.maxCol > src.maxCol) {
-            const srcWidth = src.maxCol - src.minCol + 1;
+            const totalWidth = dst.maxCol - src.minCol + 1;
             for (let r = src.minRow; r <= src.maxRow; r++) {
+              const seeds: CellData[] = [];
+              const compSeeds = [];
+              let hasAny = false;
+              for (let c = src.minCol; c <= src.maxCol; c++) {
+                const id = coordToId(r, c);
+                const cell = sheet.cells[id] || { raw: '' };
+                if (cell.raw.trim() !== '') hasAny = true;
+                seeds.push(cell);
+                compSeeds.push(computedSheet[id]);
+              }
+              if (!hasAny) continue;
+              const generated = generateSmartFillValues(seeds, compSeeds, totalWidth, 'horizontal');
               for (let c = src.maxCol + 1; c <= dst.maxCol; c++) {
-                const offset = (c - src.minCol) % srcWidth;
-                const templateCol = src.minCol + offset;
-                const srcCell = sheet.cells[coordToId(r, templateCol)];
-                if (!srcCell) continue;
-                const nextRaw = srcCell.raw.startsWith('=')
-                  ? shiftFormulaReferences(srcCell.raw, 0, c - templateCol)
-                  : srcCell.raw;
+                const gen = generated[c - src.minCol];
+                if (!gen) continue;
                 sheet.cells[coordToId(r, c)] = {
-                  raw: nextRaw,
-                  style: srcCell.style ? { ...srcCell.style } : undefined,
+                  raw: gen.raw,
+                  style: gen.style ? { ...gen.style } : undefined,
                 };
               }
             }
@@ -1533,7 +1394,7 @@ export const App: React.FC = () => {
 
     window.addEventListener('mouseup', onMouseUp);
     return () => window.removeEventListener('mouseup', onMouseUp);
-  }, [isDraggingFill, isDraggingSelect, selection, copiedStyle, applyStyleToSelection, mutateActiveSheet]);
+  }, [isDraggingFill, isDraggingSelect, selection, copiedStyle, computedSheet, applyStyleToSelection, mutateActiveSheet]);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -3169,7 +3030,15 @@ export const App: React.FC = () => {
               <ListOrdered size={14} />
               Fill
             </span>
-            <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>1, 2, 3…</span>
+            <span
+              style={{
+                fontSize: 11,
+                fontFamily: 'var(--font-mono)',
+                color: fillMenuPreview.canFill ? 'var(--accent-strong)' : 'var(--text-muted)',
+              }}
+            >
+              {fillMenuPreview.previewHint}
+            </span>
           </button>
           <div className="context-divider" />
           <button type="button" className="context-item" onClick={() => { handleCopy(true); setContextMenu(null); }}>

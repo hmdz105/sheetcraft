@@ -1,4 +1,4 @@
-import { CellCoord, CellStyle, ComputedCell, SelectionRange, Worksheet } from '../types';
+import { CellCoord, CellData, CellStyle, ComputedCell, SelectionRange, Worksheet } from '../types';
 
 export interface FormulaDoc {
   name: string;
@@ -1240,3 +1240,470 @@ export function computeSelectionStats(
     max,
   };
 }
+
+// --- Smart Pattern-Detecting Fill Engine ---
+
+const CALENDAR_CYCLES: string[][] = [
+  ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'],
+  ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+  [
+    'january',
+    'february',
+    'march',
+    'april',
+    'may',
+    'june',
+    'july',
+    'august',
+    'september',
+    'october',
+    'november',
+    'december',
+  ],
+  ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'],
+  ['q1', 'q2', 'q3', 'q4'],
+];
+
+function applyCasePattern(word: string, sample: string): string {
+  if (sample === sample.toUpperCase()) return word.toUpperCase();
+  if (sample === sample.toLowerCase()) return word.toLowerCase();
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
+function cloneCellStyle(style?: CellStyle): CellStyle | undefined {
+  return style ? { ...style } : undefined;
+}
+
+function parseNumericSeedValue(
+  cell: CellData,
+  comp?: ComputedCell
+): number | null {
+  const raw = cell.raw.trim();
+  if (raw === '' || raw.startsWith('=')) return null;
+  const cleaned = raw.replace(/[$,\s]/g, '');
+  if (/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(cleaned)) {
+    const n = Number(cleaned);
+    return Number.isNaN(n) ? null : n;
+  }
+  if (comp && comp.isNumeric && typeof comp.value === 'number' && !Number.isNaN(comp.value)) {
+    return comp.value;
+  }
+  return null;
+}
+
+export function generateSmartFillValues(
+  seeds: CellData[],
+  computedSeeds: (ComputedCell | undefined)[],
+  totalLength: number,
+  direction: 'vertical' | 'horizontal'
+): CellData[] {
+  const k = seeds.length;
+  if (k === 0 || totalLength <= k) {
+    return seeds.map((s) => ({ raw: s.raw, style: cloneCellStyle(s.style) }));
+  }
+
+  const out: CellData[] = seeds.map((s) => ({
+    raw: s.raw,
+    style: cloneCellStyle(s.style),
+  }));
+
+  // 1. All seeds are formulas -> repeat formula template cycle with relative reference shifting
+  if (seeds.every((s) => s.raw.trim().startsWith('='))) {
+    for (let idx = k; idx < totalLength; idx++) {
+      const t = idx % k;
+      const delta = idx - t;
+      const dRow = direction === 'vertical' ? delta : 0;
+      const dCol = direction === 'horizontal' ? delta : 0;
+      out.push({
+        raw: shiftFormulaReferences(seeds[t].raw, dRow, dCol),
+        style: cloneCellStyle(seeds[t].style),
+      });
+    }
+    return out;
+  }
+
+  // 2. All seeds are numbers
+  const parsedNums = seeds.map((s, i) => parseNumericSeedValue(s, computedSeeds[i]));
+  if (parsedNums.every((n): n is number => n !== null)) {
+    const nums = parsedNums;
+
+    if (k === 1) {
+      // Single numeric cell -> increment by +1
+      for (let idx = 1; idx < totalLength; idx++) {
+        const nextVal = Number((nums[0] + idx).toFixed(10));
+        out.push({
+          raw: String(nextVal),
+          style: cloneCellStyle(seeds[0].style),
+        });
+      }
+      return out;
+    }
+
+    // k >= 2: Check constant arithmetic step
+    const firstStep = nums[1] - nums[0];
+    const isArithmetic = nums.every(
+      (n, i) => i === 0 || Math.abs(n - nums[i - 1] - firstStep) < 1e-9
+    );
+    if (isArithmetic) {
+      for (let idx = k; idx < totalLength; idx++) {
+        const nextVal = Number((nums[0] + firstStep * idx).toFixed(10));
+        out.push({
+          raw: String(nextVal),
+          style: cloneCellStyle(seeds[idx % k].style),
+        });
+      }
+      return out;
+    }
+
+    // Check exact repeating numeric sub-cycle when k >= 4 (e.g. 1, 2, 1, 2)
+    for (let p = 1; p <= Math.floor(k / 2); p++) {
+      if (k % p === 0 && nums.every((n, i) => Math.abs(n - nums[i % p]) < 1e-9)) {
+        for (let idx = k; idx < totalLength; idx++) {
+          out.push({
+            raw: seeds[idx % p].raw,
+            style: cloneCellStyle(seeds[idx % p].style),
+          });
+        }
+        return out;
+      }
+    }
+
+    // Check geometric progression when k >= 3 (e.g. 2, 4, 8 -> 16, 32)
+    if (k >= 3 && nums.every((n) => n !== 0)) {
+      const ratio = nums[1] / nums[0];
+      const isGeometric =
+        ratio > 0 &&
+        Math.abs(ratio - 1) > 1e-9 &&
+        nums.every((n, i) => i === 0 || Math.abs(n / nums[i - 1] - ratio) < 1e-9);
+      if (isGeometric) {
+        for (let idx = k; idx < totalLength; idx++) {
+          const nextVal = Number((nums[0] * Math.pow(ratio, idx)).toFixed(10));
+          out.push({
+            raw: String(nextVal),
+            style: cloneCellStyle(seeds[idx % k].style),
+          });
+        }
+        return out;
+      }
+    }
+
+    // Check periodic difference steps when k >= 5 (e.g. 1, 2, 4, 5, 7 -> diffs +1, +2, +1, +2)
+    if (k >= 5) {
+      const diffs: number[] = [];
+      for (let i = 1; i < k; i++) {
+        diffs.push(nums[i] - nums[i - 1]);
+      }
+      for (let dp = 2; dp <= Math.floor(diffs.length / 2); dp++) {
+        if (diffs.every((d, i) => Math.abs(d - diffs[i % dp]) < 1e-9)) {
+          let running = nums[k - 1];
+          for (let idx = k; idx < totalLength; idx++) {
+            running = Number((running + diffs[(idx - 1) % dp]).toFixed(10));
+            out.push({
+              raw: String(running),
+              style: cloneCellStyle(seeds[idx % k].style),
+            });
+          }
+          return out;
+        }
+      }
+    }
+
+    // Otherwise repeat the exact selected numeric pattern cyclically (e.g. 10, 50, 20 -> 10, 50, 20)
+    for (let idx = k; idx < totalLength; idx++) {
+      out.push({
+        raw: seeds[idx % k].raw,
+        style: cloneCellStyle(seeds[idx % k].style),
+      });
+    }
+    return out;
+  }
+
+  // 3. Calendar / Quarter cyclic sequences (Mon, Tue... / Jan, Feb... / Q1, Q2...)
+  const lowerSeeds = seeds.map((s) => s.raw.trim().toLowerCase());
+  for (const cycle of CALENDAR_CYCLES) {
+    const indices = lowerSeeds.map((ls) => cycle.indexOf(ls));
+    if (indices.every((pos) => pos >= 0)) {
+      const len = cycle.length;
+      if (k === 1) {
+        for (let idx = 1; idx < totalLength; idx++) {
+          const word = cycle[(indices[0] + idx) % len];
+          out.push({
+            raw: applyCasePattern(word, seeds[0].raw.trim()),
+            style: cloneCellStyle(seeds[0].style),
+          });
+        }
+        return out;
+      }
+      const stepMod = (indices[1] - indices[0] + len) % len;
+      const isConsistentCycle =
+        stepMod !== 0 &&
+        indices.every((pos, i) => i === 0 || (pos - indices[i - 1] + len) % len === stepMod);
+      if (isConsistentCycle) {
+        for (let idx = k; idx < totalLength; idx++) {
+          const word = cycle[(indices[0] + stepMod * idx) % len];
+          const sampleSeed = seeds[idx % k];
+          out.push({
+            raw: applyCasePattern(word, sampleSeed.raw.trim()),
+            style: cloneCellStyle(sampleSeed.style),
+          });
+        }
+        return out;
+      }
+    }
+  }
+
+  // 4. Text with embedded/trailing number progression (e.g. "Item 1, Item 2" or "Row 05, Row 10")
+  const textNumParts = seeds.map((s) => /^(.*?)(\d+)([^0-9]*)$/.exec(s.raw.trim()));
+  if (textNumParts.every((m): m is RegExpExecArray => m !== null)) {
+    const basePrefix = textNumParts[0][1];
+    const baseSuffix = textNumParts[0][3];
+    const sameAffixes = textNumParts.every(
+      (m) =>
+        m[1].toLowerCase() === basePrefix.toLowerCase() &&
+        m[3].toLowerCase() === baseSuffix.toLowerCase()
+    );
+    if (sameAffixes) {
+      const ints = textNumParts.map((m) => parseInt(m[2], 10));
+      const padLen = textNumParts[0][2].startsWith('0') ? textNumParts[0][2].length : 0;
+      if (k === 1) {
+        for (let idx = 1; idx < totalLength; idx++) {
+          const nextInt = ints[0] + idx;
+          const formatted = padLen > 0 ? String(nextInt).padStart(padLen, '0') : String(nextInt);
+          out.push({
+            raw: `${basePrefix}${formatted}${baseSuffix}`,
+            style: cloneCellStyle(seeds[0].style),
+          });
+        }
+        return out;
+      }
+      const step = ints[1] - ints[0];
+      const isIntArithmetic =
+        step !== 0 && ints.every((v, i) => i === 0 || v - ints[i - 1] === step);
+      if (isIntArithmetic) {
+        for (let idx = k; idx < totalLength; idx++) {
+          const nextInt = ints[0] + step * idx;
+          const sample = textNumParts[idx % k];
+          const formatted = padLen > 0 ? String(nextInt).padStart(padLen, '0') : String(nextInt);
+          out.push({
+            raw: `${sample[1]}${formatted}${sample[3]}`,
+            style: cloneCellStyle(seeds[idx % k].style),
+          });
+        }
+        return out;
+      }
+    }
+  }
+
+  // 5. General pattern repetition: repeat the selected start cells (and their styles & formulas) cyclically
+  for (let idx = k; idx < totalLength; idx++) {
+    const t = idx % k;
+    const template = seeds[t];
+    const delta = idx - t;
+    const dRow = direction === 'vertical' ? delta : 0;
+    const dCol = direction === 'horizontal' ? delta : 0;
+    const nextRaw = template.raw.trim().startsWith('=')
+      ? shiftFormulaReferences(template.raw, dRow, dCol)
+      : template.raw;
+    out.push({
+      raw: nextRaw,
+      style: cloneCellStyle(template.style),
+    });
+  }
+
+  return out;
+}
+
+interface LineFillPlan {
+  startOffset: number;
+  seedCount: number;
+  totalSpan: number;
+  generated: CellData[];
+  emptyTargetOffsets: number[];
+}
+
+function planLineSmartFill(
+  getCellAt: (offset: number) => { cell?: CellData; comp?: ComputedCell },
+  lineLength: number,
+  direction: 'vertical' | 'horizontal'
+): LineFillPlan | null {
+  let startOffset = 0;
+  while (startOffset < lineLength) {
+    const raw = getCellAt(startOffset).cell?.raw?.trim() ?? '';
+    if (raw !== '') break;
+    startOffset++;
+  }
+  if (startOffset >= lineLength) return null; // Entire line is empty
+
+  let seedEnd = startOffset;
+  const seeds: CellData[] = [];
+  const compSeeds: (ComputedCell | undefined)[] = [];
+  while (seedEnd < lineLength) {
+    const entry = getCellAt(seedEnd);
+    const raw = entry.cell?.raw?.trim() ?? '';
+    if (raw === '') break;
+    seeds.push(entry.cell!);
+    compSeeds.push(entry.comp);
+    seedEnd++;
+  }
+
+  const seedCount = seeds.length;
+  const totalSpan = lineLength - startOffset;
+  const emptyTargetOffsets: number[] = [];
+  for (let offset = seedEnd; offset < lineLength; offset++) {
+    const raw = getCellAt(offset).cell?.raw?.trim() ?? '';
+    if (raw === '') {
+      emptyTargetOffsets.push(offset);
+    }
+  }
+
+  const generated =
+    emptyTargetOffsets.length > 0
+      ? generateSmartFillValues(seeds, compSeeds, totalSpan, direction)
+      : [];
+
+  return {
+    startOffset,
+    seedCount,
+    totalSpan,
+    generated,
+    emptyTargetOffsets,
+  };
+}
+
+export function previewSmartFillForSelection(
+  sheet: Worksheet,
+  computedSheet: Record<string, ComputedCell>,
+  selection: SelectionRange
+): { canFill: boolean; emptyTargetsCount: number; previewHint: string } {
+  const { minRow, maxRow, minCol, maxCol } = normalizeRange(selection);
+  if (minRow === maxRow && minCol === maxCol) {
+    return { canFill: false, emptyTargetsCount: 0, previewHint: 'Select range' };
+  }
+
+  let emptyTargetsCount = 0;
+  const sampleNextValues: string[] = [];
+
+  if (maxRow > minRow) {
+    const rowSpan = maxRow - minRow + 1;
+    for (let c = minCol; c <= maxCol; c++) {
+      const plan = planLineSmartFill(
+        (offset) => {
+          const id = coordToId(minRow + offset, c);
+          return { cell: sheet.cells[id], comp: computedSheet[id] };
+        },
+        rowSpan,
+        'vertical'
+      );
+      if (!plan) continue;
+      emptyTargetsCount += plan.emptyTargetOffsets.length;
+      if (sampleNextValues.length === 0 && plan.emptyTargetOffsets.length > 0) {
+        for (const off of plan.emptyTargetOffsets.slice(0, 2)) {
+          const item = plan.generated[off - plan.startOffset];
+          if (item) sampleNextValues.push(item.raw);
+        }
+      }
+    }
+  } else if (maxCol > minCol) {
+    const colSpan = maxCol - minCol + 1;
+    const plan = planLineSmartFill(
+      (offset) => {
+        const id = coordToId(minRow, minCol + offset);
+        return { cell: sheet.cells[id], comp: computedSheet[id] };
+      },
+      colSpan,
+      'horizontal'
+    );
+    if (plan) {
+      emptyTargetsCount += plan.emptyTargetOffsets.length;
+      for (const off of plan.emptyTargetOffsets.slice(0, 2)) {
+        const item = plan.generated[off - plan.startOffset];
+        if (item) sampleNextValues.push(item.raw);
+      }
+    }
+  }
+
+  if (emptyTargetsCount === 0) {
+    return { canFill: false, emptyTargetsCount: 0, previewHint: 'Include empty cells' };
+  }
+
+  const previewText = sampleNextValues
+    .map((v) => (v.length > 8 ? `${v.slice(0, 7)}…` : v))
+    .join(', ');
+
+  return {
+    canFill: true,
+    emptyTargetsCount,
+    previewHint: previewText ? `→ ${previewText}${emptyTargetsCount > 2 ? '…' : ''}` : 'Pattern',
+  };
+}
+
+export function applySmartFillToSheet(
+  sheet: Worksheet,
+  computedSheet: Record<string, ComputedCell>,
+  selection: SelectionRange
+): { filledCount: number; hadStartCells: boolean; hadNoEmptyAfter: boolean } {
+  const { minRow, maxRow, minCol, maxCol } = normalizeRange(selection);
+  let filledCount = 0;
+  let hadStartCells = false;
+  let hadNoEmptyAfter = false;
+
+  if (maxRow > minRow) {
+    const rowSpan = maxRow - minRow + 1;
+    for (let c = minCol; c <= maxCol; c++) {
+      const plan = planLineSmartFill(
+        (offset) => {
+          const id = coordToId(minRow + offset, c);
+          return { cell: sheet.cells[id], comp: computedSheet[id] };
+        },
+        rowSpan,
+        'vertical'
+      );
+      if (!plan) continue;
+      hadStartCells = true;
+      if (plan.emptyTargetOffsets.length === 0) {
+        hadNoEmptyAfter = true;
+        continue;
+      }
+      for (const off of plan.emptyTargetOffsets) {
+        const gen = plan.generated[off - plan.startOffset];
+        if (!gen) continue;
+        const targetId = coordToId(minRow + off, c);
+        sheet.cells[targetId] = {
+          raw: gen.raw,
+          style: gen.style ? { ...gen.style } : undefined,
+        };
+        filledCount++;
+      }
+    }
+  } else if (maxCol > minCol) {
+    const colSpan = maxCol - minCol + 1;
+    const plan = planLineSmartFill(
+      (offset) => {
+        const id = coordToId(minRow, minCol + offset);
+        return { cell: sheet.cells[id], comp: computedSheet[id] };
+      },
+      colSpan,
+      'horizontal'
+    );
+    if (plan) {
+      hadStartCells = true;
+      if (plan.emptyTargetOffsets.length === 0) {
+        hadNoEmptyAfter = true;
+      } else {
+        for (const off of plan.emptyTargetOffsets) {
+          const gen = plan.generated[off - plan.startOffset];
+          if (!gen) continue;
+          const targetId = coordToId(minRow, minCol + off);
+          sheet.cells[targetId] = {
+            raw: gen.raw,
+            style: gen.style ? { ...gen.style } : undefined,
+          };
+          filledCount++;
+        }
+      }
+    }
+  }
+
+  return { filledCount, hadStartCells, hadNoEmptyAfter };
+}
+
