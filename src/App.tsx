@@ -26,9 +26,11 @@ import {
   Download,
   Eraser,
   ExternalLink,
+  FilePlus2,
   FolderOpen,
   Grid3X3,
   Italic,
+  ListOrdered,
   LogIn,
   MoreHorizontal,
   PaintBucket,
@@ -972,37 +974,312 @@ export const App: React.FC = () => {
     showToast(`Exported ${activeSheet.name}.csv`);
   }, [activeSheet, computedSheet, showToast]);
 
+  const importDelimitedTextAsSheet = useCallback(
+    (text: string, rawFileName: string) => {
+      const matrix = parseDelimitedText(text);
+      const newId = `sheet_${Date.now()}`;
+      const cleanName = rawFileName.replace(/\.[^.]+$/, '').slice(0, 24) || 'Imported';
+      const newSheet = createBlankSheet(newId, cleanName);
+      newSheet.rowCount = Math.max(60, Math.min(500, matrix.length + 15));
+      matrix.slice(0, 500).forEach((row, rIdx) => {
+        row.slice(0, 26).forEach((val, cIdx) => {
+          if (val.trim() !== '') {
+            newSheet.cells[coordToId(rIdx, cIdx)] = {
+              raw: val,
+              style: rIdx === 0 ? { bold: true, bg: '#f1f5f9' } : undefined,
+            };
+          }
+        });
+      });
+      mutateWorkbook((prev) => [...prev, newSheet]);
+      setActiveSheetId(newId);
+      showToast(`Imported "${cleanName}" (${matrix.length} rows)`);
+    },
+    [mutateWorkbook, showToast]
+  );
+
   const handleImportCsvFile = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
-        const text = String(reader.result || '');
-        const matrix = parseDelimitedText(text);
-        const newId = `sheet_${Date.now()}`;
-        const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || 'Imported';
-        const newSheet = createBlankSheet(newId, cleanName);
-        newSheet.rowCount = Math.max(60, Math.min(500, matrix.length + 15));
-        matrix.slice(0, 500).forEach((row, rIdx) => {
-          row.slice(0, 26).forEach((val, cIdx) => {
-            if (val.trim() !== '') {
-              newSheet.cells[coordToId(rIdx, cIdx)] = {
-                raw: val,
-                style: rIdx === 0 ? { bold: true, bg: '#f1f5f9' } : undefined,
-              };
-            }
-          });
-        });
-        mutateWorkbook((prev) => [...prev, newSheet]);
-        setActiveSheetId(newId);
-        showToast(`Imported "${cleanName}" (${matrix.length} rows)`);
+        importDelimitedTextAsSheet(String(reader.result || ''), file.name);
       };
       reader.readAsText(file);
       e.target.value = '';
     },
-    [mutateWorkbook, showToast]
+    [importDelimitedTextAsSheet]
   );
+
+  const handleNewWorkbook = useCallback(() => {
+    if (isEditing) {
+      commitEdit();
+    }
+    const freshSheet = createBlankSheet('sheet_1', 'Sheet1');
+    setWorkbookTitle('Untitled Workbook');
+    setSheets([freshSheet]);
+    setActiveSheetId(freshSheet.id);
+    setActiveWorkbookId(null);
+    setActiveCell({ row: 0, col: 0 });
+    setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+    setUndoStack([]);
+    setRedoStack([]);
+    setIsDirty(false);
+    setShowWorkbooksDrawer(false);
+    showToast('Created new blank workbook');
+  }, [isEditing, commitEdit, showToast]);
+
+  const handleDownloadWorkbookJson = useCallback(() => {
+    if (isEditing) {
+      commitEdit();
+    }
+    const payload = {
+      title: workbookTitle.trim() || 'Untitled Workbook',
+      activeSheetId: activeSheet.id,
+      sheets,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(workbookTitle.trim() || 'workbook').replace(/[^a-z0-9_-]+/gi, '_').toLowerCase()}.sheetcraft.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Downloaded workbook .json file');
+  }, [isEditing, commitEdit, workbookTitle, activeSheet.id, sheets, showToast]);
+
+  const handleLoadLocalFile = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = String(reader.result || '');
+        if (file.name.toLowerCase().endsWith('.json')) {
+          try {
+            const parsed = JSON.parse(text) as
+              | { title?: string; activeSheetId?: string; sheets?: Worksheet[] }
+              | Worksheet[];
+            const loadedSheets = Array.isArray(parsed) ? parsed : parsed.sheets;
+            if (!Array.isArray(loadedSheets) || loadedSheets.length === 0) {
+              showToast('JSON file does not contain valid sheets.', true);
+              return;
+            }
+            const nextTitle =
+              (!Array.isArray(parsed) && parsed.title) ||
+              file.name.replace(/\.sheetcraft\.json$|\.json$/i, '') ||
+              'Loaded Workbook';
+            const nextActive =
+              !Array.isArray(parsed) &&
+              parsed.activeSheetId &&
+              loadedSheets.some((s) => s.id === parsed.activeSheetId)
+                ? parsed.activeSheetId
+                : loadedSheets[0].id;
+            setWorkbookTitle(nextTitle.slice(0, 120));
+            setSheets(cloneSheets(loadedSheets));
+            setActiveSheetId(nextActive);
+            setActiveWorkbookId(null);
+            setActiveCell({ row: 0, col: 0 });
+            setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+            setUndoStack([]);
+            setRedoStack([]);
+            setIsDirty(true);
+            setShowWorkbooksDrawer(false);
+            showToast(`Loaded "${nextTitle}"`);
+          } catch {
+            showToast('Could not parse JSON workbook file.', true);
+          }
+          return;
+        }
+        importDelimitedTextAsSheet(text, file.name);
+        setShowWorkbooksDrawer(false);
+      };
+      reader.readAsText(file);
+    },
+    [importDelimitedTextAsSheet, showToast]
+  );
+
+  // Smart Fill Series / Increment across dragged column or row selection
+  const handleFillSelection = useCallback(() => {
+    if (isEditing) {
+      commitEdit();
+    }
+    const { minRow, maxRow, minCol, maxCol } = normalizeRange(selection);
+    if (minRow === maxRow && minCol === maxCol) {
+      showToast('Drag from the first cell to the last cell, then choose Fill.', true);
+      return;
+    }
+
+    const readNumericCell = (sheet: Worksheet, id: string): number | null => {
+      const raw = sheet.cells[id]?.raw?.trim() ?? '';
+      if (raw !== '' && !raw.startsWith('=')) {
+        const cleaned = raw.replace(/[$,\s]/g, '');
+        if (/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(cleaned)) {
+          return Number(cleaned);
+        }
+      }
+      const comp = computedSheet[id];
+      if (comp && comp.isNumeric && typeof comp.value === 'number' && !Number.isNaN(comp.value)) {
+        return comp.value;
+      }
+      return null;
+    };
+
+    let filledAny = false;
+
+    mutateActiveSheet((sheet) => {
+      if (maxRow > minRow) {
+        // Fill downward per column in the selected range
+        for (let c = minCol; c <= maxCol; c++) {
+          const firstId = coordToId(minRow, c);
+          const firstCell = sheet.cells[firstId];
+          const firstRaw = firstCell?.raw ?? '';
+          const trimmedFirst = firstRaw.trim();
+          if (trimmedFirst === '') continue;
+
+          const baseStyle = firstCell?.style ? { ...firstCell.style } : undefined;
+          const startNum = readNumericCell(sheet, firstId);
+
+          if (trimmedFirst.startsWith('=')) {
+            for (let r = minRow + 1; r <= maxRow; r++) {
+              sheet.cells[coordToId(r, c)] = {
+                raw: shiftFormulaReferences(firstRaw, r - minRow, 0),
+                style: baseStyle ? { ...baseStyle } : undefined,
+              };
+            }
+            filledAny = true;
+          } else if (startNum !== null) {
+            let step = 1;
+            if (maxRow - minRow >= 2) {
+              const secondId = coordToId(minRow + 1, c);
+              const secondRaw = sheet.cells[secondId]?.raw?.trim() ?? '';
+              const secondNum = secondRaw !== '' ? readNumericCell(sheet, secondId) : null;
+              let restEmpty = true;
+              for (let r = minRow + 2; r <= maxRow; r++) {
+                if ((sheet.cells[coordToId(r, c)]?.raw?.trim() ?? '') !== '') {
+                  restEmpty = false;
+                  break;
+                }
+              }
+              if (secondNum !== null && restEmpty) {
+                step = secondNum - startNum;
+              }
+            }
+            for (let r = minRow + 1; r <= maxRow; r++) {
+              const nextVal = Number((startNum + step * (r - minRow)).toFixed(10));
+              sheet.cells[coordToId(r, c)] = {
+                raw: String(nextVal),
+                style: baseStyle ? { ...baseStyle } : undefined,
+              };
+            }
+            filledAny = true;
+          } else {
+            const trailingMatch = /^(.*?)(\d+)$/.exec(trimmedFirst);
+            if (trailingMatch) {
+              const prefix = trailingMatch[1];
+              const digits = trailingMatch[2];
+              const baseInt = parseInt(digits, 10);
+              const padLen = digits.startsWith('0') ? digits.length : 0;
+              for (let r = minRow + 1; r <= maxRow; r++) {
+                const nextInt = baseInt + (r - minRow);
+                const formattedInt = padLen > 0 ? String(nextInt).padStart(padLen, '0') : String(nextInt);
+                sheet.cells[coordToId(r, c)] = {
+                  raw: `${prefix}${formattedInt}`,
+                  style: baseStyle ? { ...baseStyle } : undefined,
+                };
+              }
+              filledAny = true;
+            } else {
+              for (let r = minRow + 1; r <= maxRow; r++) {
+                sheet.cells[coordToId(r, c)] = {
+                  raw: firstRaw,
+                  style: baseStyle ? { ...baseStyle } : undefined,
+                };
+              }
+              filledAny = true;
+            }
+          }
+        }
+      } else if (maxCol > minCol) {
+        // Single-row horizontal fill across selected columns
+        const firstId = coordToId(minRow, minCol);
+        const firstCell = sheet.cells[firstId];
+        const firstRaw = firstCell?.raw ?? '';
+        const trimmedFirst = firstRaw.trim();
+        if (trimmedFirst !== '') {
+          const baseStyle = firstCell?.style ? { ...firstCell.style } : undefined;
+          const startNum = readNumericCell(sheet, firstId);
+
+          if (trimmedFirst.startsWith('=')) {
+            for (let c = minCol + 1; c <= maxCol; c++) {
+              sheet.cells[coordToId(minRow, c)] = {
+                raw: shiftFormulaReferences(firstRaw, 0, c - minCol),
+                style: baseStyle ? { ...baseStyle } : undefined,
+              };
+            }
+            filledAny = true;
+          } else if (startNum !== null) {
+            let step = 1;
+            if (maxCol - minCol >= 2) {
+              const secondId = coordToId(minRow, minCol + 1);
+              const secondRaw = sheet.cells[secondId]?.raw?.trim() ?? '';
+              const secondNum = secondRaw !== '' ? readNumericCell(sheet, secondId) : null;
+              let restEmpty = true;
+              for (let c = minCol + 2; c <= maxCol; c++) {
+                if ((sheet.cells[coordToId(minRow, c)]?.raw?.trim() ?? '') !== '') {
+                  restEmpty = false;
+                  break;
+                }
+              }
+              if (secondNum !== null && restEmpty) {
+                step = secondNum - startNum;
+              }
+            }
+            for (let c = minCol + 1; c <= maxCol; c++) {
+              const nextVal = Number((startNum + step * (c - minCol)).toFixed(10));
+              sheet.cells[coordToId(minRow, c)] = {
+                raw: String(nextVal),
+                style: baseStyle ? { ...baseStyle } : undefined,
+              };
+            }
+            filledAny = true;
+          } else {
+            const trailingMatch = /^(.*?)(\d+)$/.exec(trimmedFirst);
+            if (trailingMatch) {
+              const prefix = trailingMatch[1];
+              const digits = trailingMatch[2];
+              const baseInt = parseInt(digits, 10);
+              const padLen = digits.startsWith('0') ? digits.length : 0;
+              for (let c = minCol + 1; c <= maxCol; c++) {
+                const nextInt = baseInt + (c - minCol);
+                const formattedInt = padLen > 0 ? String(nextInt).padStart(padLen, '0') : String(nextInt);
+                sheet.cells[coordToId(minRow, c)] = {
+                  raw: `${prefix}${formattedInt}`,
+                  style: baseStyle ? { ...baseStyle } : undefined,
+                };
+              }
+              filledAny = true;
+            } else {
+              for (let c = minCol + 1; c <= maxCol; c++) {
+                sheet.cells[coordToId(minRow, c)] = {
+                  raw: firstRaw,
+                  style: baseStyle ? { ...baseStyle } : undefined,
+                };
+              }
+              filledAny = true;
+            }
+          }
+        }
+      }
+    });
+
+    if (filledAny) {
+      showToast(`Filled series across ${formatSelectionLabel(selection)}`);
+    } else {
+      showToast('Enter a starting number or value in the first selected cell first.', true);
+    }
+  }, [isEditing, commitEdit, selection, computedSheet, mutateActiveSheet, showToast]);
 
   // Firebase Auth & Firestore Save Workbook Handler (Deferred Sign-In on Save)
   const handleSignInClick = useCallback(async () => {
@@ -1723,6 +2000,40 @@ export const App: React.FC = () => {
           />
 
           <button
+            id="new-workbook-btn"
+            type="button"
+            className="btn"
+            onClick={handleNewWorkbook}
+            title="Create a new blank document"
+          >
+            <FilePlus2 size={14} />
+            <span>New</span>
+          </button>
+
+          <button
+            id="save-workbook-btn"
+            type="button"
+            className="btn btn-primary"
+            disabled={isSaving}
+            onClick={handleSaveWorkbook}
+            title="Save current document"
+          >
+            <Save size={14} />
+            <span>{isSaving ? 'Saving…' : 'Save'}</span>
+          </button>
+
+          <button
+            id="load-workbook-btn"
+            type="button"
+            className="btn"
+            onClick={() => setShowWorkbooksDrawer(true)}
+            title="Load a saved document, local file, or starter template"
+          >
+            <FolderOpen size={14} />
+            <span>Load</span>
+          </button>
+
+          <button
             id="import-csv-btn"
             type="button"
             className="btn"
@@ -1731,7 +2042,7 @@ export const App: React.FC = () => {
             aria-label="Import CSV"
           >
             <Upload size={14} />
-            <span className="btn-label-mobile-short">Import CSV</span>
+            <span className="btn-label-desktop">Import CSV</span>
           </button>
 
           <button
@@ -1743,33 +2054,7 @@ export const App: React.FC = () => {
             aria-label="Export CSV"
           >
             <Download size={14} />
-            <span className="btn-label-mobile-short">Export CSV</span>
-          </button>
-
-          <button
-            id="open-workbooks-drawer-btn"
-            type="button"
-            className="btn"
-            onClick={() => setShowWorkbooksDrawer(true)}
-            title="Workbooks & Templates"
-          >
-            <FolderOpen size={14} />
-            <span>Workbooks</span>
-          </button>
-
-          <button
-            id="save-workbook-btn"
-            type="button"
-            className="btn btn-primary"
-            disabled={isSaving}
-            onClick={handleSaveWorkbook}
-            title="Save Workbook"
-          >
-            <Save size={14} />
-            <span>
-              {isSaving ? 'Saving…' : 'Save'}
-              {!isSaving && <span className="btn-label-desktop"> Workbook</span>}
-            </span>
+            <span className="btn-label-desktop">Export CSV</span>
           </button>
 
           {showOpenInBrowserHint && !user && (
@@ -2109,7 +2394,7 @@ export const App: React.FC = () => {
           </button>
         </div>
 
-        {/* Data, AutoSum, Conditional Formatting & Charts */}
+        {/* Data, AutoSum, Fill, Conditional Formatting & Charts */}
         <div className="ribbon-group">
           <button
             id="toolbar-autosum-btn"
@@ -2124,6 +2409,17 @@ export const App: React.FC = () => {
           >
             <Sigma size={15} />
             <span>AutoSum</span>
+          </button>
+
+          <button
+            id="toolbar-fill-btn"
+            type="button"
+            className="icon-btn"
+            onClick={handleFillSelection}
+            title="Fill & increment numbers across selected cells"
+          >
+            <ListOrdered size={15} />
+            <span>Fill</span>
           </button>
 
           <button
@@ -2515,6 +2811,9 @@ export const App: React.FC = () => {
                           onDoubleClick={() => startCellEdit(undefined, 'cell')}
                           onContextMenu={(e) => {
                             e.preventDefault();
+                            if (isEditing) {
+                              commitEdit();
+                            }
                             if (!inSel) {
                               const coord = { row: rowIdx, col: colIdx };
                               setActiveCell(coord);
@@ -2842,7 +3141,9 @@ export const App: React.FC = () => {
             }}
           >
             <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
-              Cell {coordToId(contextMenu.row, contextMenu.col)}
+              {normSel.minRow !== normSel.maxRow || normSel.minCol !== normSel.maxCol
+                ? `Range ${formatSelectionLabel(selection)}`
+                : `Cell ${coordToId(contextMenu.row, contextMenu.col)}`}
             </span>
             <button
               id="context-menu-close-btn"
@@ -2855,6 +3156,22 @@ export const App: React.FC = () => {
               <X size={13} />
             </button>
           </div>
+          <button
+            id="context-menu-fill-btn"
+            type="button"
+            className="context-item"
+            onClick={() => {
+              handleFillSelection();
+              setContextMenu(null);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, color: 'var(--accent-strong)' }}>
+              <ListOrdered size={14} />
+              Fill
+            </span>
+            <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>1, 2, 3…</span>
+          </button>
+          <div className="context-divider" />
           <button type="button" className="context-item" onClick={() => { handleCopy(true); setContextMenu(null); }}>
             <span>Cut</span>
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Ctrl+X</span>
@@ -2944,9 +3261,12 @@ export const App: React.FC = () => {
           activeWorkbookId={activeWorkbookId}
           savedWorkbooks={savedWorkbooks}
           showStandaloneSignInHint={showOpenInBrowserHint}
+          onNewBlank={handleNewWorkbook}
           onOpenSaved={handleOpenSavedWorkbook}
           onDeleteSaved={handleDeleteSavedWorkbook}
           onLoadTemplate={handleLoadTemplate}
+          onLoadLocalJsonFile={handleLoadLocalFile}
+          onDownloadLocalJson={handleDownloadWorkbookJson}
           onSignIn={handleSignInClick}
           onSignOut={() => signOut(auth)}
           onClose={() => setShowWorkbooksDrawer(false)}

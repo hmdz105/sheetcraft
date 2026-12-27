@@ -1,6 +1,18 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { User } from 'firebase/auth';
-import { ExternalLink, FileSpreadsheet, FolderOpen, LogIn, LogOut, Plus, Trash2, X } from 'lucide-react';
+import {
+  Download,
+  ExternalLink,
+  FilePlus2,
+  FileSpreadsheet,
+  FolderOpen,
+  LogIn,
+  LogOut,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { SavedWorkbookRecord } from '../types';
 import { getStarterTemplates, WorkbookTemplate } from '../data/templates';
 import { getStandaloneBrowserUrl } from '../firebase';
@@ -10,9 +22,12 @@ interface WorkbooksDrawerProps {
   activeWorkbookId: string | null;
   savedWorkbooks: SavedWorkbookRecord[];
   showStandaloneSignInHint: boolean;
+  onNewBlank: () => void;
   onOpenSaved: (wb: SavedWorkbookRecord) => void;
   onDeleteSaved: (wbId: string) => void;
   onLoadTemplate: (tpl: WorkbookTemplate) => void;
+  onLoadLocalJsonFile: (file: File) => void;
+  onDownloadLocalJson: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
   onClose: () => void;
@@ -23,35 +38,87 @@ export const WorkbooksDrawer: React.FC<WorkbooksDrawerProps> = ({
   activeWorkbookId,
   savedWorkbooks,
   showStandaloneSignInHint,
+  onNewBlank,
   onOpenSaved,
   onDeleteSaved,
   onLoadTemplate,
+  onLoadLocalJsonFile,
+  onDownloadLocalJson,
   onSignIn,
   onSignOut,
   onClose,
 }) => {
   const templates = getStarterTemplates();
   const standaloneUrl = getStandaloneBrowserUrl();
+  const localFileInputRef = useRef<HTMLInputElement | null>(null);
 
   return (
     <div className="modal-backdrop" style={{ justifyContent: 'flex-end', padding: 0 }} onClick={onClose}>
-      <aside className="drawer-panel" onClick={(e) => e.stopPropagation()} aria-label="Workbooks and Templates">
+      <aside className="drawer-panel" onClick={(e) => e.stopPropagation()} aria-label="Load and Manage Workbooks">
         <div className="modal-header">
           <h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <FolderOpen size={17} color="var(--accent)" />
-            Workbooks &amp; Templates
+            Load &amp; Manage Documents
           </h2>
-          <button id="drawer-close-btn" type="button" className="icon-btn" onClick={onClose}>
+          <button id="drawer-close-btn" type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {/* Quick Document Actions */}
+          <section>
+            <div style={{ fontSize: 12, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-muted)', marginBottom: 10 }}>
+              Document File Actions
+            </div>
+            <input
+              ref={localFileInputRef}
+              id="drawer-local-file-input"
+              type="file"
+              accept=".json,.csv,.tsv,.txt"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onLoadLocalJsonFile(f);
+                e.target.value = '';
+              }}
+            />
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                id="drawer-new-blank-btn"
+                type="button"
+                className="btn"
+                onClick={onNewBlank}
+              >
+                <FilePlus2 size={14} />
+                New Blank
+              </button>
+              <button
+                id="drawer-open-local-btn"
+                type="button"
+                className="btn btn-subtle"
+                onClick={() => localFileInputRef.current?.click()}
+              >
+                <Upload size={14} />
+                Load File (.json / .csv)
+              </button>
+              <button
+                id="drawer-download-json-btn"
+                type="button"
+                className="btn"
+                onClick={onDownloadLocalJson}
+              >
+                <Download size={14} />
+                Save .json File
+              </button>
+            </div>
+          </section>
+
           {/* Account & Saved Workbooks */}
           <section>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
               <span style={{ fontSize: 12, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-muted)' }}>
-                My Saved Workbooks
+                Saved Cloud Documents
               </span>
               {user && (
                 <button id="drawer-signout-btn" type="button" className="btn" style={{ height: 26, fontSize: 11.5 }} onClick={onSignOut}>
@@ -74,7 +141,7 @@ export const WorkbooksDrawer: React.FC<WorkbooksDrawerProps> = ({
                 }}
               >
                 <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                  Sign in with Google to save workbooks to your account and reopen them anytime.
+                  Sign in with Google to load and sync workbooks saved to your cloud account.
                 </p>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   <button id="drawer-signin-btn" type="button" className="btn btn-primary" onClick={onSignIn}>
@@ -97,7 +164,7 @@ export const WorkbooksDrawer: React.FC<WorkbooksDrawerProps> = ({
               </div>
             ) : savedWorkbooks.length === 0 ? (
               <div style={{ padding: 14, borderRadius: 9, border: '1px dashed var(--border-strong)', fontSize: 12.5, color: 'var(--text-muted)' }}>
-                No saved workbooks yet. Click <strong>Save Workbook</strong> in the top bar to save your current sheet.
+                No cloud documents saved yet. Click <strong>Save</strong> at the top of the app to save your current workbook.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -156,7 +223,7 @@ export const WorkbooksDrawer: React.FC<WorkbooksDrawerProps> = ({
           {/* Starter Templates */}
           <section>
             <div style={{ fontSize: 12, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-muted)', marginBottom: 10 }}>
-              New from Starter Template
+              Starter Templates
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {templates.map((tpl) => (
@@ -169,6 +236,7 @@ export const WorkbooksDrawer: React.FC<WorkbooksDrawerProps> = ({
                     display: 'flex',
                     alignItems: 'flex-start',
                     gap: 10,
+                    width: '100%',
                     padding: 12,
                     borderRadius: 9,
                     border: '1px solid var(--border-subtle)',
@@ -192,7 +260,7 @@ export const WorkbooksDrawer: React.FC<WorkbooksDrawerProps> = ({
                   >
                     {tpl.key === 'blank-workbook' ? <Plus size={16} /> : <FileSpreadsheet size={16} />}
                   </div>
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
                       {tpl.title}
                     </div>
